@@ -14,6 +14,7 @@ from __future__ import annotations
 import heapq
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
+from itertools import groupby
 
 import numpy as np
 
@@ -291,7 +292,19 @@ class SequencePlanner:
                 except NoSequence:
                     pass  # the checked multi-piece foundation is still buildable
         inside = {i: inside.get(i, set()) | set(mounts.motion[i]) for i in range(len(order))}
-        return Plan(tuple(order), self._steps(build, order, groups, inside), frozenset(groups))
+        breaks = set()
+        if not groups and len(order) > MAX_PARTS_PER_STEP:
+            candidate, boundaries = self._mirrored_rows(build, order, joints, foundation)
+            if boundaries:
+                # Keep the original, already checked plan if the new order would block a mount.
+                try:
+                    self._verify(candidate, joints, foundation)
+                    mounts.verify(candidate, groups, joints.neighbours, foundation)
+                except (NoSequence, BlockedStudPlacement):
+                    pass
+                else:
+                    order, breaks = candidate, boundaries
+        return Plan(tuple(order), self._steps(build, order, groups, inside, breaks), frozenset(groups))
 
     @staticmethod
     def _joints(build: Build, contacts, fits=frozenset()) -> _Joints:
@@ -479,7 +492,43 @@ class SequencePlanner:
         return groups
 
     @staticmethod
-    def _steps(build: Build, order: list[int], groups: dict[int, int], inside: dict[int, set[int]]) -> tuple[int, ...]:
+    def _mirrored_rows(build: Build, order: list[int], joints: _Joints, foundation: set[int]):
+        """For a long row of identical details on one support, add matching pairs from the centre out."""
+        placements = build.placements
+
+        def detail(i):
+            below = joints.below[i]
+            if i in foundation or i in joints.stacks or len(below) != 1 or below != joints.neighbours[i]:
+                return None
+            p = placements[i]
+            return next(iter(below)), p.part, p.color, p.matrix, p.position[1], p.module, p.step
+
+        candidate, breaks = [], set()
+        for key, run in groupby(order, detail):
+            start = len(candidate)
+            candidate.extend(run)
+            size = len(candidate) - start
+            if key is None or size <= MAX_PARTS_PER_STEP:
+                continue
+            row = candidate[start:]
+            axes = [axis for axis in (0, 2) if len({placements[i].position[axis] for i in row}) > 1]
+            if len(axes) != 1:
+                continue
+            axis = axes[0]
+            centre = placements[key[0]].position[axis]
+            offsets = {placements[i].position[axis] - centre: i for i in row}
+            if len(offsets) != size or any(-d not in offsets for d in offsets):
+                continue
+            candidate[start:] = [offsets[d] for d in sorted(offsets, key=lambda d: (abs(d), d))]
+            # Only the first step can contain a single centre piece. Keep the rest in pairs.
+            capacity = MAX_PARTS_PER_STEP // 2 * 2
+            breaks.update((start, start + size))
+            breaks.update(range(start + capacity + size % 2, start + size, capacity))
+        return candidate, breaks
+
+    @staticmethod
+    def _steps(build: Build, order: list[int], groups: dict[int, int], inside: dict[int, set[int]],
+               breaks=frozenset()) -> tuple[int, ...]:
         """Keep groups whole; otherwise break at the script's own steps and modules, at a change of
         height and after ``MAX_PARTS_PER_STEP`` pieces."""
         previous = height_before = None
@@ -492,7 +541,7 @@ class SequencePlanner:
             key, height = (placement.step, placement.module), placement.position[1]
             moved = height_before is not None and abs(height - height_before) > 1e-6
             cap = index in inside and not current.isdisjoint(inside[index])
-            if position in groups or position == group_end or (
+            if position in breaks or position in groups or position == group_end or (
                     position >= group_end and (key != previous or len(current) == MAX_PARTS_PER_STEP or moved or cap)):
                 number += 1
                 current.clear()
