@@ -24,6 +24,26 @@ Pip uses worked construction [recipes](pip_agent/recipes/README.md) for
 generation, editing, and draft validation. The recipe guide lists the catalogue,
 search inputs, and how to test a new entry.
 
+## One box for several designs
+
+Run from `backend` with a local LDraw library. This offline tool needs no API key.
+
+```bash
+.venv/bin/python -m pip_agent.rebuild_box first.ldr second.mpd third.io > box.csv
+```
+
+Take each design apart before starting the next. The box keeps the highest
+count of each exact part and color across the alternatives. For simultaneous
+builds, add their inventories instead. Pass the output as
+`Options(inventory_csv=Path("box.csv").read_text())` to design another model
+within those limits. The summary goes to stderr so stdout stays valid CSV.
+
+Add `--catalog stock.csv` to require coverage in a local PartsCatalog. Include
+`part_id,color_id,max_quantity` to check finite quantities. An omitted limit
+means unlimited supply in that catalog. Without a catalog, the tool checks
+LDraw identifiers only. Verify actual availability, assembly and safety
+separately before packing a physical kit.
+
 ## Endpoints
 Developer API keys are for local curl and server-side callers only. Browser clients should authenticate with Supabase JWT bearer tokens instead of sending `X-API-Key`.
 
